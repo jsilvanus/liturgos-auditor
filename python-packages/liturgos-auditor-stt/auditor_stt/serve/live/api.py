@@ -115,7 +115,9 @@ async def start(request: Request):
             delivery=body.delivery, input_mode=body.input_mode,
         )
     except LiveError as exc:
-        raise HTTPException(exc.status, exc.message) from None
+        # 429 is the concurrent-session cap, not a request rate limit: tell the caller when to try again.
+        headers = {"Retry-After": "30"} if exc.status == 429 else None
+        raise HTTPException(exc.status, exc.message, headers=headers) from None
     return {**session.info(), "events_url": f"/v1/live/{session.id}/events"}
 
 

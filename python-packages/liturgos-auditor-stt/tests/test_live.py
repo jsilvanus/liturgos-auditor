@@ -483,7 +483,8 @@ def test_routes_report_disabled_unknown_and_busy():
         assert client.post("/v1/live", json={"source": "rtsp://elsewhere/x"}).status_code == 403
         first = client.post("/v1/live", json={"source": SOURCE})
         assert first.status_code == 202
-        assert client.post("/v1/live", json={"source": SOURCE}).status_code == 429
+        busy = client.post("/v1/live", json={"source": SOURCE})
+        assert busy.status_code == 429 and busy.headers["retry-after"] == "30"
         assert [s["id"] for s in client.get("/v1/live").json()["sessions"]] == [first.json()["id"]]
         hold.set()
         client.delete(f"/v1/live/{first.json()['id']}")
