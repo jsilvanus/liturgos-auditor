@@ -60,6 +60,16 @@ Optionally, transcripts can also be pushed directly to a receiver (e.g. `pigatew
 
 Only final transcripts are sent, one per speech segment (cut at pauses of 0.6 s, or in the longest gap once a segment reaches 10 s). Each carries its own absolute time, so a consumer never needs to know when the session started. The `sequence` keeps counting across reconnects.
 
+## Noise filters
+
+Whisper turns short noise blips and silence into a word or a stock phrase. Before a transcript is published, the session drops it when:
+
+- the segment is shorter than `AUDITOR_STT_LIVE_MIN_SEGMENT_SECONDS` (default 0.8), reason `short`; it is dropped before the model runs;
+- every segment of the result has `no_speech_prob` above `AUDITOR_STT_LIVE_NO_SPEECH_PROB` (0.6) and `avg_logprob` below `AUDITOR_STT_LIVE_MIN_AVG_LOGPROB` (-1.0), reason `no_speech`; if the model reports neither field the check is skipped;
+- the whole text, ignoring case and punctuation, is one of `AUDITOR_STT_LIVE_DROP_PHRASES` (default `kiitos`, `kiitos katsomisesta`, `kiitos kun katsoit`, `tekstitys`, `thank you`, `thanks for watching`, `you`), reason `blocklist`. Longer captions containing those words are kept.
+
+Each drop is a `status` event `{"state": "dropped", "reason": ..., "wall_start", "wall_end"}`, and the session counts them in `dropped: {short, no_speech, blocklist, busy, lag}` (in the session status). A dropped result is not carried into the prompt of the next segment. The thresholds are guesses: check them against a real service before relying on them.
+
 ## Delay
 
 `delay_seconds` (request field; default `AUDITOR_STT_LIVE_DELAY_SECONDS`, `0`; at most `AUDITOR_STT_LIVE_MAX_DELAY_SECONDS`, `120`, else 422) holds each transcript back until `wall_end + delay_seconds`, so the text lines up with a stream that is itself delayed, for example a broadcast delay on the way to viewers. Only the moment of publishing moves: `start`, `end`, `wall_start` and `wall_end` stay the times of the source, and the event carries `delay_seconds` so a consumer can tell. Order and `sequence` are kept, and held text does not slow transcription of the next segments. A transcript already older than its release time is published at once. When the stream ends, the session stays open until the held text has been published; `DELETE` ends it immediately and drops what is still held. `status` events (`dropped`, `clock_reset`) are not delayed. The delay is measured against this host's clock, like the wall times.
