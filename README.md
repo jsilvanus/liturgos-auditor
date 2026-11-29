@@ -171,6 +171,9 @@ Live routes (`/inference`, `/v1/audio/transcriptions`) take a multipart `file` a
 | `AUDITOR_STT_LIVE_RECONNECT_SECONDS` | `120` | How long a session keeps retrying a lost stream before it ends |
 | `AUDITOR_STT_LIVE_MAX_SEGMENT_SECONDS` / `_PAUSE_SECONDS` | `10` / `0.6` | Longest segment, and the pause that ends one |
 | `AUDITOR_STT_LIVE_MAX_LAG_SECONDS` | `30` | A segment still waiting for the model after this long is dropped (status event) |
+| `AUDITOR_STT_LIVE_MIN_SEGMENT_SECONDS` | `0.8` | Segments shorter than this are dropped before transcription (status `dropped`, reason `short`); one-word blips |
+| `AUDITOR_STT_LIVE_NO_SPEECH_PROB` / `_MIN_AVG_LOGPROB` | `0.6` / `-1.0` | A result is dropped (reason `no_speech`) when every segment has `no_speech_prob` above the first and `avg_logprob` below the second; skipped when the model reports neither |
+| `AUDITOR_STT_LIVE_DROP_PHRASES` | `kiitos, kiitos katsomisesta, kiitos kun katsoit, tekstitys, thank you, thanks for watching, you` | Comma-separated phrases dropped (reason `blocklist`) when they are the whole text, ignoring case and punctuation. Set empty to turn the list off |
 | `AUDITOR_STT_LIVE_CLOCK_DRIFT_SECONDS` | `1` | Drift between stream position and wall time that moves the clock anchor |
 | `AUDITOR_STT_LIVE_DELAY_SECONDS` / `_MAX_DELAY_SECONDS` | `0` / `120` | Default publish delay of a live session's transcripts (a request may set `delay_seconds`), and the largest delay a request may ask for |
 | `AUDITOR_STT_LIVE_READ_TIMEOUT` | `120` | Seconds without PCM from the fleet before the stream counts as lost |

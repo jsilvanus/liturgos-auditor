@@ -41,6 +41,7 @@ from ..jobs.fleet import FleetConfig, FleetStripper, FleetUnavailableError, _scr
 from ..jobs.pipeline import carry_prompt
 from ..queue import QueueFullError
 from .clock import WallClock, iso
+from .filters import DEFAULT_DROP_PHRASES, blocklisted, no_speech, too_short
 from .push import PushDelivery, parse_delivery
 from .segmenter import SAMPLE_RATE, Segmenter, vad_speech_ranges
 from .source import LIVE_SCHEMES, FleetPcmStream, LocalPcmStream, PushPcmStream
@@ -74,6 +75,10 @@ class LiveConfig:
     default_delay_seconds: float = 0.0
     max_delay_seconds: float = 120.0
     push_hosts: list = field(default_factory=list)  # fnmatch patterns of push-delivery receivers; empty refuses push mode
+    min_segment_seconds: float = 0.8  # shorter segments are dropped before transcription (one-word blips)
+    no_speech_prob: float = 0.6  # with avg_logprob below, a result that every segment marks as silence is dropped
+    min_avg_logprob: float = -1.0
+    drop_phrases: list = field(default_factory=lambda: list(DEFAULT_DROP_PHRASES))  # whole-text matches only
 
     @classmethod
     def from_env(cls, env=None):
@@ -87,6 +92,9 @@ class LiveConfig:
             requires=split("AUDITOR_STT_LIVE_REQUIRES"),
             push_hosts=[host.lower() for host in split("AUDITOR_STT_LIVE_PUSH_HOSTS")],
         )
+        if env.get("AUDITOR_STT_LIVE_DROP_PHRASES") is not None:
+            # Set (even empty) replaces the default list; comma-separated, phrases may hold spaces.
+            config.drop_phrases = [part.strip() for part in env["AUDITOR_STT_LIVE_DROP_PHRASES"].split(",") if part.strip()]
         for name, attr, cast in (
             ("AUDITOR_STT_MAX_LIVE_SESSIONS", "max_sessions", int),
             ("AUDITOR_STT_LIVE_RECONNECT_SECONDS", "reconnect_seconds", float),
@@ -97,6 +105,9 @@ class LiveConfig:
             ("AUDITOR_STT_LIVE_CLOCK_DRIFT_SECONDS", "clock_drift_seconds", float),
             ("AUDITOR_STT_LIVE_DELAY_SECONDS", "default_delay_seconds", float),
             ("AUDITOR_STT_LIVE_MAX_DELAY_SECONDS", "max_delay_seconds", float),
+            ("AUDITOR_STT_LIVE_MIN_SEGMENT_SECONDS", "min_segment_seconds", float),
+            ("AUDITOR_STT_LIVE_NO_SPEECH_PROB", "no_speech_prob", float),
+            ("AUDITOR_STT_LIVE_MIN_AVG_LOGPROB", "min_avg_logprob", float),
         ):
             if env.get(name):
                 setattr(config, attr, cast(env[name]))
@@ -133,6 +144,7 @@ class LiveSession:
         self._timeline_origin = self.created
         self.ended_at = None
         self.transcripts = 0
+        self._dropped = {"short": 0, "no_speech": 0, "blocklist": 0, "busy": 0, "lag": 0}
         self.attempt = 0
         self.events = deque(maxlen=EVENT_HISTORY)
         self._counter = 0
@@ -160,6 +172,7 @@ class LiveSession:
             "language": self.language,
             "delay_seconds": self.delay_seconds,
             "transcripts": self.transcripts,
+            "dropped": dict(self._dropped),
             "attempts": self.attempt,
             "created": iso(self.created),
             "ended": iso(self.ended_at) if self.ended_at else None,
@@ -451,7 +464,12 @@ class LiveSession:
                 return
             queued, samples, wall_start, wall_end = item
             if manager.now() - queued > manager.config.max_lag_seconds:
+                self._dropped["lag"] += 1
                 self._publish("status", {"state": "dropped", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
+                continue
+            if too_short(wall_start, wall_end, manager.config.min_segment_seconds):
+                self._dropped["short"] += 1
+                self._publish("status", {"state": "dropped", "reason": "short", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
                 continue
             host = manager.host_getter()
             try:
@@ -465,6 +483,7 @@ class LiveSession:
                     word_timestamps=False,
                 )
             except QueueFullError:
+                self._dropped["busy"] += 1
                 self._publish("status", {"state": "dropped", "reason": "busy", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
                 continue
             except asyncio.CancelledError:
@@ -475,6 +494,15 @@ class LiveSession:
                 continue
             text = (result.get("text") or "").strip()
             if not text:
+                continue
+            cfg = manager.config
+            if no_speech(result.get("segments") or [], cfg.no_speech_prob, cfg.min_avg_logprob):
+                self._dropped["no_speech"] += 1
+                self._publish("status", {"state": "dropped", "reason": "no_speech", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
+                continue
+            if blocklisted(text, cfg.drop_phrases):
+                self._dropped["blocklist"] += 1
+                self._publish("status", {"state": "dropped", "reason": "blocklist", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
                 continue
             previous = f"{previous} {text}"[-1000:]
             self.transcripts += 1
