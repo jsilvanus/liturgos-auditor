@@ -175,6 +175,8 @@ Live routes (`/inference`, `/v1/audio/transcriptions`) take a multipart `file` a
 | `AUDITOR_STT_LIVE_NO_SPEECH_PROB` / `_MIN_AVG_LOGPROB` | `0.6` / `-1.0` | A result is dropped (reason `no_speech`) when every segment has `no_speech_prob` above the first and `avg_logprob` below the second; skipped when the model reports neither |
 | `AUDITOR_STT_LIVE_DROP_PHRASES` | `kiitos, kiitos katsomisesta, kiitos kun katsoit, tekstitys, thank you, thanks for watching, you` | Comma-separated phrases dropped (reason `blocklist`) when they are the whole text, ignoring case and punctuation. Set empty to turn the list off |
 | `AUDITOR_STT_SOUND` | `off` | `on`/`1`/`true`/`yes` publishes `sound` SSE events (non-speech tags such as `[Taputusta]`) when a sound classifier is loaded. Off by default; needs a classifier object wired in code |
+| `AUDITOR_STT_SOUND_MODEL_DIR` | unset | Directory with a YAMNet SavedModel export and `yamnet_class_map.csv`. Loads the sound classifier at startup. Needs TensorFlow installed; the model is never in the repo |
+| `sound=1` on `GET /v1/jobs/{id}/result` | off | Adds sound cues such as `[Taputusta]` to `vtt`, `srt` and `youtube` output, from the job's audio. Returns 503 without a loaded classifier |
 | `AUDITOR_STT_LIVE_CLOCK_DRIFT_SECONDS` | `1` | Drift between stream position and wall time that moves the clock anchor |
 | `AUDITOR_STT_LIVE_DELAY_SECONDS` / `_MAX_DELAY_SECONDS` | `0` / `120` | Default publish delay of a live session's transcripts (a request may set `delay_seconds`), and the largest delay a request may ask for |
 | `AUDITOR_STT_LIVE_READ_TIMEOUT` | `120` | Seconds without PCM from the fleet before the stream counts as lost |
