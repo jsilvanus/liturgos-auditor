@@ -106,3 +106,16 @@ Report measured skew with `POST /v1/live/{id}/radio-delay/report`:
 Positive `mismatch_ms` means the caption arrived/presented too late relative to its audio. Negative values indicate early captions. The response contains `target_delay_seconds` and a `reason`. Use `PUT /v1/live/{id}/radio-delay` for a bounded explicit target, or `GET` to read the current target. Invalid/out-of-range explicit targets return 422. Updates are also emitted as SSE `status` events with `state: "radio_delay_target"`.
 
 **Important boundary:** this is the Auditor-side control contract and policy only. The relay must read/apply the target to its own rolling audio buffer and keep its release position monotonic. Auditor does not buffer or output listener audio, and changing this target alone does not delay playback. The relay-side implementation is a separate change. The in-memory target is not durable across process restarts.
+
+## Sound events (`sound`)
+
+Off unless `AUDITOR_STT_SOUND=on` and a sound classifier is loaded (`LiveManager(sound_classifier=...)`; the classifier has `labels` and `scores(window)`, see `auditor_stt/sound.py`). The first classifier (YAMNet) is still to come, so nothing is emitted in a default deployment.
+
+Each classifier window (0.96 s, `sound_window_seconds`) gets a tag set from the allow-listed AudioSet labels. A tag starts after 1.5 s continuously present and ends after 1.5 s absent, so captions do not flicker. Events:
+
+```
+event: sound
+data: {"event": "start" | "end", "tag": "Taputusta", "label": "[Taputusta]", "at": "2026-12-06T12:00:01.000Z"}
+```
+
+Session end emits `end` for every active tag. Speech `transcript` events are unchanged. Clients that ignore unknown events keep working.

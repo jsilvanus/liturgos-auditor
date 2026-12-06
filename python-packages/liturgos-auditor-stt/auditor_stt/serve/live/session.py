@@ -41,6 +41,7 @@ from ..jobs.fleet import FleetConfig, FleetStripper, FleetUnavailableError, _scr
 from ..jobs.pipeline import carry_prompt
 from ..queue import QueueFullError
 from .clock import WallClock, iso
+from ...sound import SoundDebouncer, bracket, classify_windows
 from .filters import DEFAULT_DROP_PHRASES, blocklisted, no_speech, too_short
 from .push import PushDelivery, parse_delivery
 from .segmenter import SAMPLE_RATE, Segmenter, vad_speech_ranges
@@ -79,6 +80,8 @@ class LiveConfig:
     no_speech_prob: float = 0.6  # with avg_logprob below, a result that every segment marks as silence is dropped
     min_avg_logprob: float = -1.0
     drop_phrases: list = field(default_factory=lambda: list(DEFAULT_DROP_PHRASES))  # whole-text matches only
+    sound_enabled: bool = False  # AUDITOR_STT_SOUND: publish `sound` events from the sound classifier
+    sound_window_seconds: float = 0.96  # classifier window (YAMNet hop)
 
     @classmethod
     def from_env(cls, env=None):
@@ -92,6 +95,7 @@ class LiveConfig:
             requires=split("AUDITOR_STT_LIVE_REQUIRES"),
             push_hosts=[host.lower() for host in split("AUDITOR_STT_LIVE_PUSH_HOSTS")],
         )
+        config.sound_enabled = str(env.get("AUDITOR_STT_SOUND", "")).strip().lower() in ("1", "on", "true", "yes")
         if env.get("AUDITOR_STT_LIVE_DROP_PHRASES") is not None:
             # Set (even empty) replaces the default list; comma-separated, phrases may hold spaces.
             config.drop_phrases = [part.strip() for part in env["AUDITOR_STT_LIVE_DROP_PHRASES"].split(",") if part.strip()]
@@ -160,6 +164,9 @@ class LiveSession:
         self._first_wall = None
         self._delivery = delivery  # parsed push settings (holds the token) or None: SSE only
         self._push = None
+        self._sound = None
+        if manager.config.sound_enabled and manager.sound_classifier is not None:
+            self._sound = SoundDebouncer()
 
     # --- public ----------------------------------------------------------
 
@@ -240,6 +247,9 @@ class LiveSession:
 
     # --- events ----------------------------------------------------------
 
+    def _publish_sound(self, event):
+        self._publish("sound", {"event": event["type"], "tag": event["tag"], "label": bracket(event["tag"]), "at": iso(event["at"])})
+
     def _publish(self, kind, data):
         self._counter += 1
         event = (self._counter, kind, data)
@@ -259,6 +269,9 @@ class LiveSession:
             return
         self.state = "ended"
         self.ended_at = self.manager.now()
+        if self._sound is not None:
+            for event in self._sound.flush(self.manager.now()):
+                self._publish_sound(event)
         self._publish("status", {"state": "ended", "reason": self.reason or "stopped"})
         for queue in self._subscribers:
             queue.put_nowait(None)
@@ -471,6 +484,13 @@ class LiveSession:
                 self._dropped["short"] += 1
                 self._publish("status", {"state": "dropped", "reason": "short", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
                 continue
+            if self._sound is not None:
+                events = await asyncio.to_thread(
+                    classify_windows, manager.sound_classifier, self._sound, samples, wall_start,
+                    window_samples=int(manager.config.sound_window_seconds * SAMPLE_RATE),
+                )
+                for event in events:
+                    self._publish_sound(event)
             host = manager.host_getter()
             try:
                 result = await manager.queue.run(
@@ -552,6 +572,7 @@ class LiveManager:
         speech_ranges=None,
         now=time.time,
         push_transport=None,
+        sound_classifier=None,
     ):
         self.config = config
         self.host_getter = host_getter
@@ -562,6 +583,9 @@ class LiveManager:
         self.speech_ranges = speech_ranges or vad_speech_ranges
         self.now = now
         self.push_transport = push_transport  # httpx transport override for push delivery (tests)
+        self.sound_classifier = sound_classifier  # object with .labels and .scores(window); None = no sound events
+        if config.sound_enabled and sound_classifier is None:
+            logger.warning("AUDITOR_STT_SOUND is on but no sound classifier is loaded; no sound events will be sent")
         self.sessions = {}
 
     # --- sessions --------------------------------------------------------
