@@ -123,3 +123,28 @@ def classify_windows(classifier, debouncer, samples, wall_start, *, window_sampl
         tags = tags_from_scores(scores, classifier.labels)
         events.extend(debouncer.update(wall_start + offset / sample_rate, tags))
     return events
+
+
+def events_to_cues(events, end_at):
+    """Pair start/end events into caption cues like "[Taputusta]" with start and end times.
+
+    A tag still active at the end of the list is closed at `end_at`. Returns cues sorted by start.
+    """
+    from .captions import Cue
+
+    open_starts: Dict[str, float] = {}
+    cues = []
+    for event in events:
+        tag = event["tag"]
+        if event["type"] == "start":
+            open_starts.setdefault(tag, event["at"])
+        elif event["type"] == "end" and tag in open_starts:
+            cues.append(Cue(open_starts.pop(tag), event["at"], bracket(tag)))
+    for tag, start in open_starts.items():
+        cues.append(Cue(start, max(end_at, start), bracket(tag)))
+    return sorted(cues, key=lambda cue: (cue.start, cue.text))
+
+
+def merge_cues(speech_cues, sound_cues):
+    """Speech and sound cues in time order (stable: speech first when starts tie)."""
+    return sorted([*speech_cues, *sound_cues], key=lambda cue: cue.start)
