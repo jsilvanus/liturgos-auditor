@@ -106,3 +106,20 @@ class SoundDebouncer:
                 state.candidate_since = None
                 events.append({"type": "end", "tag": tag, "at": now})
         return events
+
+
+def classify_windows(classifier, debouncer, samples, wall_start, *, window_samples, sample_rate=16000):
+    """Run the classifier over whole windows of one segment and feed the debouncer.
+
+    `samples` is float32 mono at `sample_rate`; `wall_start` is the segment start in seconds
+    on the caller's clock. A trailing partial window is skipped. Returns the debouncer events.
+    """
+    if window_samples <= 0:
+        raise ValueError("window_samples must be positive")
+    events: List[dict] = []
+    for offset in range(0, len(samples) - window_samples + 1, window_samples):
+        window = samples[offset:offset + window_samples]
+        scores = classifier.scores(window)
+        tags = tags_from_scores(scores, classifier.labels)
+        events.extend(debouncer.update(wall_start + offset / sample_rate, tags))
+    return events

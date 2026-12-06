@@ -50,3 +50,38 @@ def test_flush_ends_active_tags_once():
     assert d.update(0.0, {"Urut"}) == [{"type": "start", "tag": "Urut", "at": 0.0}]
     assert d.flush(2.0) == [{"type": "end", "tag": "Urut", "at": 2.0}]
     assert d.flush(3.0) == []
+
+
+class _FakeClassifier:
+    labels = ["Speech", "Applause"]
+
+    def __init__(self, per_window):
+        self.per_window = list(per_window)
+        self.calls = 0
+
+    def scores(self, window):
+        self.calls += 1
+        return [0.0, 0.9] if self.per_window[self.calls - 1] else [0.9, 0.0]
+
+
+def test_classify_windows_emits_on_sustained_tag_and_skips_partial_window():
+    import numpy as np
+    from auditor_stt.sound import classify_windows
+
+    # 10 Hz "sample rate", 10-sample windows: offsets land at t=0, 1, 2 s. Last 5 samples are a partial window.
+    clf = _FakeClassifier([True, True, True])
+    d = SoundDebouncer(hold_seconds=0.0, release_seconds=1.5)
+    samples = np.zeros(35, dtype=np.float32)
+    events = classify_windows(clf, d, samples, 100.0, window_samples=10, sample_rate=10)
+    assert clf.calls == 3
+    assert events == [{"type": "start", "tag": "Taputusta", "at": 100.0}]
+
+
+def test_classify_windows_brief_tag_does_not_start():
+    import numpy as np
+    from auditor_stt.sound import classify_windows
+
+    clf = _FakeClassifier([True, False, False])
+    d = SoundDebouncer(hold_seconds=1.5)
+    events = classify_windows(clf, d, np.zeros(30, dtype=np.float32), 0.0, window_samples=10, sample_rate=10)
+    assert events == []
