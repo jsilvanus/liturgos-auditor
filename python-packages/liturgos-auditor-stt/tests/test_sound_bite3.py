@@ -56,3 +56,27 @@ def test_batch_pipeline_from_samples_to_cues():
     events = classify_windows(Clf(), d, np.zeros(30, dtype=np.float32), 0.0, window_samples=10, sample_rate=10)
     events += d.flush(3.0)
     assert events_to_cues(events, end_at=3.0) == [Cue(0.0, 3.0, "[Kellot]")]
+
+
+def test_sound_cues_from_wav_blocks_do_not_lose_windows():
+    import numpy as np
+    from auditor_stt.sound import sound_cues_from_wav
+
+    class FakeWav:
+        sample_rate = 10
+        num_samples = 50  # 5 windows of 10 samples at 10 Hz
+
+        def read(self, start, end):
+            return np.zeros(max(0, min(end, self.num_samples) - start), dtype=np.float32)
+
+    class Clf:
+        labels = ["Church bell"]
+        calls = 0
+
+        def scores(self, window):
+            Clf.calls += 1
+            return [0.9]
+
+    cues = sound_cues_from_wav(Clf(), FakeWav(), window_samples=10, block_windows=2)
+    assert Clf.calls == 5
+    assert cues == [Cue(0.0, 5.0, "[Kellot]")]

@@ -26,6 +26,8 @@ from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
 from ...captions import make_cues, parse_start_time, to_srt, to_text, to_vtt, to_youtube
+from ...sound import merge_cues, sound_cues_from_wav
+from .wav import open_pcm16_mono
 from .assemble import IncompleteJobError, assemble, progress
 from .chunking import MAX_CHUNK_SECONDS, MIN_CHUNK_SECONDS
 from .estimate import job_duration, queue_overview
@@ -358,6 +360,19 @@ def get_job(job_id: str, request: Request):
     return _job_view(manifest, state.job_runner, queue)
 
 
+def _job_sound_cues(request, store, job_id):
+    """Sound cues from the job's normalised audio. Needs a sound classifier (AUDITOR_STT_SOUND_MODEL_DIR)."""
+    classifier = getattr(request.app.state, "sound_classifier", None)
+    if classifier is None:
+        raise HTTPException(status_code=503, detail="Sound captions are not enabled (no sound classifier loaded)")
+    audio = store.audio_path(job_id)
+    if not audio.exists():
+        raise HTTPException(status_code=409, detail="This job has no audio to classify")
+    from ...sound import SAMPLE_RATE_HZ, WINDOW_SECONDS
+    with open_pcm16_mono(audio) as wav:
+        return sound_cues_from_wav(classifier, wav, window_samples=int(WINDOW_SECONDS * SAMPLE_RATE_HZ))
+
+
 @router.get("/{job_id:jobid}/result")
 def get_result(
     job_id: str,
@@ -369,6 +384,7 @@ def get_result(
     cue: Optional[str] = None,
     max_cue_duration: float = Query(7.0, gt=0),
     max_line_chars: int = Query(42, ge=1),
+    sound: bool = Query(False),
 ):
     if fmt not in FORMATS:
         raise HTTPException(status_code=422, detail=f"Unsupported format '{fmt}' (supported: {', '.join(FORMATS)})")
@@ -403,6 +419,8 @@ def get_result(
         body = to_text(result)
     else:
         cues = make_cues(result, max_cue_duration, max_line_chars)
+        if sound:
+            cues = merge_cues(cues, _job_sound_cues(request, store, job_id))
         if fmt == "vtt":
             body = to_vtt(cues)
         elif fmt == "srt":

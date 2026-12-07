@@ -21,6 +21,9 @@ LABEL_TAGS: Dict[str, str] = {
     "Singing": "Laulua",
 }
 
+SAMPLE_RATE_HZ = 16000
+WINDOW_SECONDS = 0.96  # YAMNet window
+
 DEFAULT_MIN_SCORE = 0.30
 DEFAULT_TOP_K = 10
 DEFAULT_HOLD_SECONDS = 1.5
@@ -143,6 +146,27 @@ def events_to_cues(events, end_at):
     for tag, start in open_starts.items():
         cues.append(Cue(start, max(end_at, start), bracket(tag)))
     return sorted(cues, key=lambda cue: (cue.start, cue.text))
+
+
+def sound_cues_from_wav(classifier, wav, *, window_samples, block_windows=64):
+    """Sound cues for a whole PCM16 WAV (a `Pcm16Wav`), read in blocks so memory stays bounded.
+
+    Blocks are whole multiples of the window, so no window is split or skipped between blocks.
+    """
+    rate = wav.sample_rate
+    total = wav.num_samples
+    block = window_samples * block_windows
+    debouncer = SoundDebouncer()
+    events: List[dict] = []
+    start = 0
+    while start < total:
+        samples = wav.read(start, start + block)
+        events.extend(classify_windows(classifier, debouncer, samples, start / rate,
+                                       window_samples=window_samples, sample_rate=rate))
+        start += block
+    duration = total / rate
+    events.extend(debouncer.flush(duration))
+    return events_to_cues(events, duration)
 
 
 def merge_cues(speech_cues, sound_cues):

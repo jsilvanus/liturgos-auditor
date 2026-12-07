@@ -113,7 +113,18 @@ def _live_manager(app):
         app.state.queue,
         fleet=FleetStripper(fleet_config) if fleet_config.enabled else None,
         fleet_fallback=fleet_config.fallback,
+        sound_classifier=getattr(app.state, "sound_classifier", None),
     )
+
+
+def _sound_classifier_from_env():
+    """YAMNet for sound captions when AUDITOR_STT_SOUND_MODEL_DIR names a model directory; otherwise None."""
+    model_dir = os.environ.get("AUDITOR_STT_SOUND_MODEL_DIR", "").strip()
+    if not model_dir:
+        return None
+    from ..sound_yamnet import YamnetClassifier
+
+    return YamnetClassifier.from_model_dir(model_dir)
 
 
 def create_app(
@@ -204,6 +215,7 @@ def create_app(
         runner = JobRunner(job_store, lambda: app.state.model_host, app.state.queue, **_runner_options())
     app.state.job_store = job_store
     app.state.job_runner = runner
+    app.state.sound_classifier = _sound_classifier_from_env()
     app.state.live = live or _live_manager(app)
     # `source_path` submissions are only accepted under this directory; unset disables them.
     media_root = media_root or os.environ.get("AUDITOR_STT_MEDIA_ROOT") or None
