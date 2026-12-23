@@ -145,19 +145,32 @@ class LocalPcmStream:
 
 
 class PushPcmStream:
-    """In-memory 16 kHz mono S16LE PCM stream fed directly via HTTP push (no ffmpeg)."""
+    """In-memory 16 kHz mono S16LE PCM stream fed directly via HTTP push (no ffmpeg).
+
+    A write may carry the sender's capture time (epoch ms of its first sample). `read`
+    then reports, in `last_capture_ms`, the capture time of the first sample it returned,
+    and never joins two pieces whose capture times do not follow on from each other, so
+    a gap in the sender's audio shows up as a new capture time instead of being smeared
+    over the bytes that follow it.
+    """
+
+    BYTES_PER_MS = 32  # 16 kHz, mono, S16LE
+    CONTIGUOUS_TOLERANCE_MS = 2.0
 
     def __init__(self, max_chunks: int = 512):
-        self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=max_chunks)
+        self._queue: queue.Queue[tuple[bytes, float | None] | None] = queue.Queue(maxsize=max_chunks)
         self._closed = threading.Event()
         self._eof = False
-        self._rest = b""
+        self._pieces: list[list] = []  # [capture_ms | None, bytes], oldest first
+        self._buffered = 0
+        self.last_capture_ms: float | None = None
 
-    def write(self, data: bytes) -> bool:
+    def write(self, data: bytes, capture_ms: float | None = None) -> bool:
         if self._closed.is_set() or self._eof or not data:
             return False
+        item = (data, capture_ms)
         try:
-            self._queue.put_nowait(data)
+            self._queue.put_nowait(item)
             return True
         except queue.Full:
             # Drop oldest chunk to stay bounded without blocking the HTTP handler.
@@ -166,7 +179,7 @@ class PushPcmStream:
             except queue.Empty:
                 pass
             try:
-                self._queue.put_nowait(data)
+                self._queue.put_nowait(item)
                 return True
             except queue.Full:
                 return False
@@ -188,19 +201,40 @@ class PushPcmStream:
                 pass
 
     def read(self, size: int) -> bytes:
-        while len(self._rest) < size and not self._closed.is_set():
+        while self._buffered < size and not self._closed.is_set():
             try:
-                chunk = self._queue.get(timeout=0.1)
+                item = self._queue.get(timeout=0.1)
             except queue.Empty:
-                if self._rest:
+                if self._buffered:
                     break
                 continue
-            if chunk is None:
+            if item is None:
                 self._closed.set()
                 break
-            self._rest += chunk
-        data, self._rest = self._rest[:size], self._rest[size:]
-        return data
+            data, capture_ms = item
+            self._pieces.append([capture_ms, data])
+            self._buffered += len(data)
+        out = bytearray()
+        first_capture = None
+        next_ms = None
+        while self._pieces and len(out) < size:
+            capture_ms, data = self._pieces[0]
+            if out and capture_ms is not None and next_ms is not None:
+                if abs(capture_ms - next_ms) > self.CONTIGUOUS_TOLERANCE_MS:
+                    break  # a gap in the sender's audio: the next read starts there
+            if not out:
+                first_capture = capture_ms
+            take = min(len(data), size - len(out))
+            out += data[:take]
+            self._buffered -= take
+            if take == len(data):
+                self._pieces.pop(0)
+                next_ms = None if capture_ms is None else capture_ms + take / self.BYTES_PER_MS
+            else:
+                self._pieces[0] = [None if capture_ms is None else capture_ms + take / self.BYTES_PER_MS, data[take:]]
+                next_ms = self._pieces[0][0]
+        self.last_capture_ms = first_capture
+        return bytes(out)
 
     def close(self) -> None:
         if self._closed.is_set():

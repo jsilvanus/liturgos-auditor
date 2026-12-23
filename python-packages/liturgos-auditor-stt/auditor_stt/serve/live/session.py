@@ -289,10 +289,10 @@ class LiveSession:
 
     # --- the stream ------------------------------------------------------
 
-    def push_audio(self, data: bytes) -> bool:
+    def push_audio(self, data: bytes, capture_ms: float | None = None) -> bool:
         if self._push_stream is None or self.finished or self._stop.is_set():
             return False
-        return self._push_stream.write(data)
+        return self._push_stream.write(data, capture_ms)
 
     def finish_audio(self) -> None:
         if self._push_stream is not None:
@@ -392,9 +392,11 @@ class LiveSession:
                     data = data[: len(data) // 2 * 2]
                     if not data:
                         continue
+                    # Push senders may stamp the audio; the pull reader has no capture time.
+                    item = (data, getattr(stream, "last_capture_ms", None) if self.input_mode == "push" else None)
                     while not self._stop.is_set():
                         try:
-                            live_chunks.put(data, timeout=0.1)
+                            live_chunks.put(item, timeout=0.1)
                             break
                         except thread_queue.Full:
                             buffer_overflow.set()
@@ -445,14 +447,19 @@ class LiveSession:
                     continue
                 if data is None:
                     break
+                data, capture_ms = data
                 samples = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+                before = total
                 total += len(samples)
                 if total == len(samples) and not clock.anchored:
                     self._post(self._set_running)
-                drift = clock.check(
-                    total,
-                    caught_up=live_chunks.empty() and len(data) == READ_BYTES and self._queue.qsize() == 0,
-                )
+                if capture_ms is not None:
+                    drift = clock.sync(before, capture_ms / 1000.0)
+                else:
+                    drift = clock.check(
+                        total,
+                        caught_up=live_chunks.empty() and len(data) == READ_BYTES and self._queue.qsize() == 0,
+                    )
                 if drift is not None:
                     self._post(self._publish, "status", {"state": "clock_reset", "drift_seconds": round(drift, 3)})
                 if self._sound_lane is not None:

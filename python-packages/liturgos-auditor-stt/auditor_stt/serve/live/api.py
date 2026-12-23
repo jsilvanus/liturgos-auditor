@@ -130,7 +130,16 @@ async def push_audio(session_id: str, request: Request):
     data = await request.body()
     if len(data) % 2:
         raise HTTPException(422, "PCM byte length must be even (S16LE)")
-    accepted = len(data) if (data and session.push_audio(data)) else 0
+    capture_ms = None
+    raw_capture = request.headers.get("x-capture-ms")
+    if raw_capture is not None:
+        try:
+            capture_ms = float(raw_capture)
+        except ValueError:
+            raise HTTPException(422, "x-capture-ms must be a number (epoch milliseconds)") from None
+        if not math.isfinite(capture_ms):
+            raise HTTPException(422, "x-capture-ms must be a finite number")
+    accepted = len(data) if (data and session.push_audio(data, capture_ms)) else 0
     if request.headers.get("x-eof") == "1":
         session.finish_audio()
     return {"accepted_bytes": accepted}
