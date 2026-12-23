@@ -41,11 +41,12 @@ from ..jobs.fleet import FleetConfig, FleetStripper, FleetUnavailableError, _scr
 from ..jobs.pipeline import carry_prompt
 from ..queue import QueueFullError
 from .clock import WallClock, iso
-from ...sound import SoundDebouncer, bracket, classify_windows
+from ...sound import bracket
 from .filters import DEFAULT_DROP_PHRASES, blocklisted, no_speech, too_short
 from .push import PushDelivery, parse_delivery
 from .segmenter import SAMPLE_RATE, Segmenter, vad_speech_ranges
 from .source import LIVE_SCHEMES, FleetPcmStream, LocalPcmStream, PushPcmStream
+from .sound_lane import SoundLane
 
 logger = logging.getLogger(__name__)
 
@@ -164,9 +165,7 @@ class LiveSession:
         self._first_wall = None
         self._delivery = delivery  # parsed push settings (holds the token) or None: SSE only
         self._push = None
-        self._sound = None
-        if manager.config.sound_enabled and manager.sound_classifier is not None:
-            self._sound = SoundDebouncer()
+        self._sound_lane = None  # created in start(): classifies all audio, see sound_lane.py
 
     # --- public ----------------------------------------------------------
 
@@ -220,6 +219,15 @@ class LiveSession:
                 transport=self.manager.push_transport,
             )
             self._push.start()
+        if self.manager.config.sound_enabled and self.manager.sound_classifier is not None:
+            self._sound_lane = SoundLane(
+                self.manager.sound_classifier,
+                window_samples=int(self.manager.config.sound_window_seconds * SAMPLE_RATE),
+                sample_rate=SAMPLE_RATE,
+                now=self.manager.now,
+                post=lambda event: self._post(self._publish_sound, event),
+                name=f"auditor-sound-{self.id}",
+            )
         self._tasks = [
             asyncio.create_task(self._run()),
             asyncio.create_task(self._transcribe()),
@@ -241,9 +249,14 @@ class LiveSession:
                     await task
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
+        await self._close_sound_lane()
         if self._push is not None:
             await self._push.close()
         self._end()
+
+    async def _close_sound_lane(self):
+        if self._sound_lane is not None:
+            await asyncio.to_thread(self._sound_lane.close)
 
     # --- events ----------------------------------------------------------
 
@@ -269,9 +282,6 @@ class LiveSession:
             return
         self.state = "ended"
         self.ended_at = self.manager.now()
-        if self._sound is not None:
-            for event in self._sound.flush(self.manager.now()):
-                self._publish_sound(event)
         self._publish("status", {"state": "ended", "reason": self.reason or "stopped"})
         for queue in self._subscribers:
             queue.put_nowait(None)
@@ -328,6 +338,7 @@ class LiveSession:
         # Let the transcriber finish what it has and the delay run out, then close the session.
         await asyncio.shield(self._tasks[1])
         await asyncio.shield(self._tasks[2])
+        await self._close_sound_lane()
         if self._push is not None:
             await self._push.close()
         self._end()
@@ -363,6 +374,8 @@ class LiveSession:
         reader_done = threading.Event()
         buffer_overflow = threading.Event()
         preroll_start_wall = self._preroll_start_wall
+        if self._sound_lane is not None:
+            self._sound_lane.discard_pending()  # a new connection restarts the clock
         preroll_boundary_wall = (
             preroll_start_wall + preroll_samples / SAMPLE_RATE
             if preroll_samples and preroll_start_wall is not None
@@ -442,6 +455,9 @@ class LiveSession:
                 )
                 if drift is not None:
                     self._post(self._publish, "status", {"state": "clock_reset", "drift_seconds": round(drift, 3)})
+                if self._sound_lane is not None:
+                    # The whole stream, not only the speech segments: music, bells and applause reach the classifier.
+                    self._sound_lane.feed(samples, clock.time_of(total - len(samples)))
                 for segment in segmenter.feed(samples):
                     self._hand_over(clock, segment)
             if buffer_overflow.is_set():
@@ -484,13 +500,6 @@ class LiveSession:
                 self._dropped["short"] += 1
                 self._publish("status", {"state": "dropped", "reason": "short", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
                 continue
-            if self._sound is not None:
-                events = await asyncio.to_thread(
-                    classify_windows, manager.sound_classifier, self._sound, samples, wall_start,
-                    window_samples=int(manager.config.sound_window_seconds * SAMPLE_RATE),
-                )
-                for event in events:
-                    self._publish_sound(event)
             host = manager.host_getter()
             try:
                 result = await manager.queue.run(
