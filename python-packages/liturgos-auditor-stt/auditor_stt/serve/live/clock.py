@@ -31,6 +31,24 @@ class WallClock:
             raise RuntimeError("the clock has no anchor yet")
         return self._anchor_wall + (sample - self._anchor_sample) / self.sample_rate
 
+    def sync(self, sample, wall, tolerance=0.02):
+        """Pin the clock to a sender's capture time: `sample` was captured at `wall` (epoch seconds).
+
+        A sender that stamps its audio (PiVoice push with x-capture-ms) knows the capture time
+        of every chunk, so its stamps replace the arrival-based anchor. The clock only moves when
+        its own estimate is off by more than `tolerance` (a gap, or a sender clock reset); small
+        rounding differences do not move it. Returns the jump in seconds when the clock moved
+        after its first anchor, else None.
+        """
+        if self._anchor_wall is None:
+            self.anchor(sample, wall)
+            return None
+        error = wall - self.time_of(sample)
+        if abs(error) <= tolerance:
+            return None
+        self.anchor(sample, wall)
+        return error
+
     def check(self, received_samples, *, caught_up):
         """Called after each read; `received_samples` counts everything read so far.
 

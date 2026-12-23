@@ -82,6 +82,8 @@ Each drop is a `status` event `{"state": "dropped", "reason": ..., "wall_start",
 
 ## Wall time
 
+**Push sessions with capture times.** `POST /v1/live/{id}/audio` takes raw S16LE PCM as before. A sender that knows when its audio was captured adds the header `x-capture-ms` (epoch milliseconds, of the first sample in the body, from the sender's own clock). The Auditor then does not guess from arrival: each block's samples get the sender's time, a gap in the sender's audio starts a new time base (without smearing the bytes across it), and a sender clock reset moves the clock with `clock_reset`. A small mismatch (under 20 ms) does not move it. A body without the header is timed by arrival, as before. A non-numeric header gets 422. PiVoice sends this header when its `captureStamps` setting is on (the default); the Auditor ignores it when it is absent, so either side can be older.
+
 The PCM has no clock. The first block read pins an anchor (wall time of its end); every later time is the anchor plus the sample position. While the reader has no backlog it compares the stream position with the wall clock, and when they differ by more than `AUDITOR_STT_LIVE_CLOCK_DRIFT_SECONDS` it moves the anchor and sends `clock_reset`. A backlog is old audio and does not move it. Times are as good as the host clocks (use NTP); the latency of the pipe from the worker is not subtracted, expect a fraction of a second to a few seconds of lateness.
 
 ## Not durable
