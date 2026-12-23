@@ -109,7 +109,9 @@ Positive `mismatch_ms` means the caption arrived/presented too late relative to 
 
 ## Sound events (`sound`)
 
-Off unless `AUDITOR_STT_SOUND=on` and a sound classifier is loaded (`LiveManager(sound_classifier=...)`; the classifier has `labels` and `scores(window)`, see `auditor_stt/sound.py`). The first classifier (YAMNet) is still to come, so nothing is emitted in a default deployment.
+Off unless `AUDITOR_STT_SOUND=on` and a sound classifier is loaded (`LiveManager(sound_classifier=...)`; the classifier has `labels` and `scores(window)`, see `auditor_stt/sound.py`). The YAMNet adapter is `auditor_stt/sound_yamnet.py`; the model is loaded from `AUDITOR_STT_SOUND_MODEL_DIR`.
+
+The sound lane (`serve/live/sound_lane.py`) classifies the whole incoming stream, in windows of 0.96 s, independently of the speech segmenter. Music, bells and applause with no speech are therefore labelled too. Push and pull sessions both use it. A worker thread runs the classifier; if it falls behind, the newest window is dropped (not waited for), so speech captions keep their timing. Audio before the session start (pre-roll) is not classified.
 
 Each classifier window (0.96 s, `sound_window_seconds`) gets a tag set from the allow-listed AudioSet labels. A tag starts after 1.5 s continuously present and ends after 1.5 s absent, so captions do not flicker. Events:
 
