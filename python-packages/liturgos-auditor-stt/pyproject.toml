@@ -68,6 +68,10 @@ onnx = [
     "torch>=2.2",
     "peft>=0.10",
 ]
+# Sound captions (YAMNet classifier via auditor_stt.sound_yamnet).
+sound = [
+    "tensorflow-cpu>=2.16",
+]
 
 [project.scripts]
 auditor-stt = "auditor_stt.cli:main"

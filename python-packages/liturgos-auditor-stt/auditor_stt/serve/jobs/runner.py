@@ -113,6 +113,7 @@ class JobRunner:
         fetch_limit=2048 * 1024 * 1024,
         fetch_timeout=300.0,
         probe_timeout=10.0,
+        get_sound_classifier=None,
     ):
         self.store = store
         # `fleet` (a FleetStripper) strips the audio of kind-"url" sources on a fleet worker; without it,
@@ -123,6 +124,7 @@ class JobRunner:
         self._fetch_limit = fetch_limit
         self._fetch_timeout = fetch_timeout
         self._probe_timeout = probe_timeout
+        self._get_sound_classifier = get_sound_classifier
         # Audio seconds per wall second of recent jobs; behind queue estimates (/status, job `queue` block).
         self.rate = RateTracker(store.root / "rate.json")
         self.config = config or RunnerConfig.from_env()
@@ -346,6 +348,21 @@ class JobRunner:
             logger.info(
                 "Job %s: chunk %d/%d done in %.1f s", job_id, chunk.index + 1, len(chunks), time.monotonic() - started
             )
+
+        classifier = self._get_sound_classifier() if self._get_sound_classifier is not None else None
+        if classifier is not None and await asyncio.to_thread(store.read_sound_cues, job_id) is None:
+            await self._check_cancelled(run)
+            from ...sound import SAMPLE_RATE_HZ, WINDOW_SECONDS, sound_cues_from_wav
+
+            started = time.monotonic()
+            sound_cues = await asyncio.to_thread(
+                sound_cues_from_wav,
+                classifier,
+                run.wav,
+                window_samples=int(WINDOW_SECONDS * SAMPLE_RATE_HZ),
+            )
+            await asyncio.to_thread(store.write_sound_cues, job_id, sound_cues)
+            logger.info("Job %s: sound classification done (%d cue(s)) in %.1f s", job_id, len(sound_cues), time.monotonic() - started)
 
     def _begin(self, job_id):
         self.store.set_status(job_id, "running")

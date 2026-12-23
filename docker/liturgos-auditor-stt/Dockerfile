@@ -27,7 +27,7 @@ RUN set -eux \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY auditor_stt ./auditor_stt
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir ".[sound]" \
   && chmod -R a+rX,go-w /app
 
 # Everything below needs root, so it comes after apt/pip and before USER. The uid/gid are fixed

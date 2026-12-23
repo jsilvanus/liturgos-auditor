@@ -80,3 +80,33 @@ def test_sound_cues_from_wav_blocks_do_not_lose_windows():
     cues = sound_cues_from_wav(Clf(), FakeWav(), window_samples=10, block_windows=2)
     assert Clf.calls == 5
     assert cues == [Cue(0.0, 5.0, "[Kellot]")]
+
+
+def test_completed_job_serves_precomputed_sound_cues_without_wav(tmp_path):
+    from fastapi.testclient import TestClient
+    from auditor_stt.serve.app import create_app
+    from auditor_stt.serve.jobs.store import JobStore
+
+    store = JobStore(tmp_path / "jobs")
+    job = store.create(source={"kind": "upload", "filename": "x.wav"}, params={"language": "fi", "chunk_seconds": 60.0, "word_timestamps": True})
+    job_id = job["id"]
+    store.update(job_id, audio={"duration_seconds": 5.0, "sample_rate": 16000}, chunks=[{"index": 0, "start": 0.0, "end": 5.0, "start_sample": 0, "end_sample": 80000}])
+    store.write_chunk(job_id, 0, {"text": "Hei", "language": "fi", "segments": [{"start": 2.0, "end": 3.0, "text": "Hei", "words": [{"start": 2.0, "end": 3.0, "text": "Hei", "probability": 0.9}]}]})
+    store.write_sound_cues(job_id, [Cue(0.5, 1.5, "[Kellot]")])
+    store.set_status(job_id, "completed")
+    store.remove_working_files(job_id)
+    assert not store.audio_path(job_id).exists()
+
+    app = create_app(job_store=store)
+
+    class Clf:
+        labels = ["Church bell"]
+        def scores(self, window):
+            return [0.9]
+
+    app.state.sound_classifier = Clf()
+    client = TestClient(app)
+    resp = client.get(f"/v1/jobs/{job_id}/result?format=vtt&sound=1")
+    assert resp.status_code == 200
+    assert "[Kellot]" in resp.text
+    assert "Hei" in resp.text

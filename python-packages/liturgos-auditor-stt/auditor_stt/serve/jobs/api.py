@@ -365,6 +365,9 @@ def _job_sound_cues(request, store, job_id):
     classifier = getattr(request.app.state, "sound_classifier", None)
     if classifier is None:
         raise HTTPException(status_code=503, detail="Sound captions are not enabled (no sound classifier loaded)")
+    cached = store.read_sound_cues(job_id)
+    if cached is not None:
+        return cached
     audio = store.audio_path(job_id)
     if not audio.exists():
         raise HTTPException(status_code=409, detail="This job has no audio to classify")

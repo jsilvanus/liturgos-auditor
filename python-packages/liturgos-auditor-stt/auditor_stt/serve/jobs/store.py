@@ -303,6 +303,32 @@ class JobStore:
             return None
         return result if isinstance(result, dict) else None
 
+    def sound_cues_path(self, job_id):
+        return self.job_dir(job_id) / "sound_cues.json"
+
+    def write_sound_cues(self, job_id, cues):
+        path = self.sound_cues_path(job_id)
+        if not path.parent.is_dir():
+            raise JobNotFoundError(f"No such job: {job_id}")
+        payload = [{"start": float(cue.start), "end": float(cue.end), "text": str(cue.text)} for cue in cues]
+        _atomic_write_json(path, payload)
+
+    def read_sound_cues(self, job_id):
+        """Precomputed sound cues for the job, or None if missing or unreadable."""
+        from ...captions import Cue
+
+        path = self.sound_cues_path(job_id)
+        try:
+            raw = _load_json(path)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(raw, list):
+            return None
+        try:
+            return [Cue(float(item["start"]), float(item["end"]), str(item["text"])) for item in raw]
+        except (KeyError, TypeError, ValueError):
+            return None
+
     def done_indices(self, job_id):
         """Sorted indices of chunks with a readable result file.
 

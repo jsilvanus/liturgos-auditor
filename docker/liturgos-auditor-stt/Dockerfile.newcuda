@@ -13,7 +13,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY auditor_stt ./auditor_stt
-RUN pip3 install --no-cache-dir . \
+RUN pip3 install --no-cache-dir ".[sound]" \
   && chmod -R a+rX,go-w /app
 
 # User setup stays the same...

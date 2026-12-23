@@ -212,7 +212,13 @@ def create_app(
     if job_store is None and data_dir:
         job_store = JobStore(Path(data_dir) / "jobs")
     if job_store is not None and runner is None:
-        runner = JobRunner(job_store, lambda: app.state.model_host, app.state.queue, **_runner_options())
+        runner = JobRunner(
+            job_store,
+            lambda: app.state.model_host,
+            app.state.queue,
+            get_sound_classifier=lambda: getattr(app.state, "sound_classifier", None),
+            **_runner_options(),
+        )
     app.state.job_store = job_store
     app.state.job_runner = runner
     app.state.sound_classifier = _sound_classifier_from_env()
