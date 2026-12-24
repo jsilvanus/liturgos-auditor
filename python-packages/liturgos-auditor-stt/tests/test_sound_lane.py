@@ -155,3 +155,48 @@ def test_a_backlog_keeps_the_newest_windows_not_the_oldest():
     assert lane.dropped > 0
     assert len(seen) <= 3, "only the in-flight window and the newest waiting ones are classified"
     assert seen[-1] == np.float32(20 / 100.0), "the newest window is classified last"
+
+
+def test_a_gap_in_the_audio_does_not_move_sound_stamps_off_the_capture_clock():
+    """Audio missing from the stream (a gap) must not make sound labels older than the speech clock says.
+
+    Session feeds the lane with clock.time_of(...), and the clock is pinned to the sender's capture stamps.
+    After a 6 s gap the capture clock moves on; the lane has to follow it, or sound stamps drift early.
+    """
+    from auditor_stt.serve.live.clock import WallClock
+
+    events = []
+    clock = WallClock(RATE, now=lambda: 0.0, drift_limit=1.0)
+    lane = SoundLane(LoudClassifier(), window_samples=WINDOW, sample_rate=RATE, now=lambda: 0.0, post=events.append)
+
+    delivered = 0  # samples the session has read (the stream position)
+
+    def deliver(samples, capture_wall):
+        nonlocal delivered
+        clock.sync(delivered, capture_wall)  # as session.py does for every chunk with capture stamps
+        lane.feed(samples, clock.time_of(delivered))
+        delivered += len(samples)
+        import time
+
+        for _ in range(400):
+            if lane._queue.qsize() == 0:
+                break
+            time.sleep(0.005)
+
+    quiet = np.zeros(int(4.0 * RATE) + 4000, dtype=np.float32)  # 4.25 s of silence, delivered
+    deliver(quiet, 1000.0)
+    # True time now 1010 s: the next 6 s of the stream never arrived (gap), then the organ starts at 1010 s.
+    onset_wall = 1010.0
+    onset_sample = delivered
+    tone_samples = tone(4.0)
+    for i in range(0, len(tone_samples), 4000):
+        deliver(tone_samples[i : i + 4000], onset_wall + i / RATE)
+    lane.close()
+
+    starts = [e for e in events if e["type"] == "start"]
+    assert starts, "the organ must be reported"
+    expected_onset = clock.time_of(onset_sample)
+    assert abs(expected_onset - onset_wall) < 0.1
+    assert abs(starts[0]["at"] - expected_onset) < 0.1, (
+        f"sound stamped at {starts[0]['at']:.2f}, the capture clock says {expected_onset:.2f}"
+    )
