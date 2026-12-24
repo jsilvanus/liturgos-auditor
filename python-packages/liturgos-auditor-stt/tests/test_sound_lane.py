@@ -29,9 +29,18 @@ def tone(seconds, amplitude=0.3):
     return (amplitude * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
 
 
-def run_lane(lane, samples, block=4000, wall=1000.0):
+def run_lane(lane, samples, block=4000, wall=1000.0, paced=True):
+    """Feeds like a live stream. Paced: each block waits until the worker has taken the last one (no drops)."""
+    import time
+
     for i in range(0, len(samples), block):
         lane.feed(samples[i : i + block], wall + i / RATE)
+        if not paced:
+            continue
+        for _ in range(400):
+            if lane._queue.qsize() == 0:
+                break
+            time.sleep(0.005)
 
 
 def test_music_without_speech_produces_sound_events():
@@ -93,7 +102,7 @@ def test_a_slow_classifier_never_blocks_the_feeder():
     done = threading.Event()
 
     def feed():
-        run_lane(lane, tone(60.0))  # about 62 windows: far more than the queue holds
+        run_lane(lane, tone(60.0), paced=False)  # about 62 windows: far more than the queue holds
         done.set()
 
     feeder = threading.Thread(target=feed)
@@ -123,3 +132,26 @@ def test_a_failing_window_is_skipped():
     lane.close()
     assert lane.classified == 0
     lane.close()  # idempotent
+
+
+def test_a_backlog_keeps_the_newest_windows_not_the_oldest():
+    """A label must not wait behind a long queue: after a stall, the newest windows are the ones classified."""
+    release = threading.Event()
+    seen = []
+
+    class Recording(LoudClassifier):
+        def scores(self, window):
+            release.wait(5)
+            seen.append(float(window[0]))  # marks the window
+            return super().scores(window)
+
+    lane = SoundLane(Recording(), window_samples=WINDOW, sample_rate=RATE, now=lambda: 0.0, post=lambda e: None)
+    # 20 windows, each tagged by its first sample value (1..20 scaled into a small range)
+    windows = [np.full(WINDOW, (i + 1) / 100.0, dtype=np.float32) for i in range(20)]
+    for w in windows:
+        lane._submit(w, 0.0)
+    release.set()
+    lane.close()
+    assert lane.dropped > 0
+    assert len(seen) <= 3, "only the in-flight window and the newest waiting ones are classified"
+    assert seen[-1] == np.float32(20 / 100.0), "the newest window is classified last"

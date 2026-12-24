@@ -5,8 +5,10 @@ bells and applause without voice never reached the classifier. This lane runs on
 of the stream, beside the speech segmenter, and it never waits for or changes the speech path.
 
 The reader thread cuts the PCM into classifier windows and queues them. A worker thread runs
-the classifier and the debouncer. When the worker falls behind, the newest window is dropped
-and counted, so a slow model cannot stall the reader or delay a speech caption.
+the classifier and the debouncer. When the worker falls behind, the oldest waiting window is
+dropped and counted (the newest one is kept): a sound label is only useful while it is fresh,
+and a long queue made labels arrive about a minute late. A slow model cannot stall the reader
+or delay a speech caption.
 """
 
 import logging
@@ -19,8 +21,12 @@ from ...sound import SoundDebouncer, tags_from_scores
 
 logger = logging.getLogger(__name__)
 
-QUEUE_WINDOWS = 8  # about 8 s of audio waiting for the classifier at 0.96 s windows
+# Two windows waiting at most: a label waits for at most two classifications, not eight.
+# (8 windows made a label wait ~8 classifier runs; with a 1 s classifier that is ~8 s, with a
+# slower one it is a minute, as seen on 2026-12-24.)
+QUEUE_WINDOWS = 2
 CLOSE_TIMEOUT_SECONDS = 5.0
+LOG_EVERY_WINDOWS = 100
 
 
 class SoundLane:
@@ -39,6 +45,9 @@ class SoundLane:
         self._closed = False
         self.classified = 0
         self.dropped = 0
+        # Diagnostics: seconds from the end of the window to the end of its classification (last and worst).
+        self.last_lag_seconds = None
+        self.worst_lag_seconds = 0.0
         self._thread = threading.Thread(target=self._work, name=name, daemon=True)
         self._thread.start()
 
@@ -67,10 +76,21 @@ class SoundLane:
             self._pending_wall += self._window / self._rate
 
     def _submit(self, window, wall):
-        try:
-            self._queue.put_nowait((window, wall))
-        except thread_queue.Full:
-            self.dropped += 1
+        self._put((window, wall))
+
+    def _put(self, item):
+        """Queue an item; when full, drop the oldest waiting window so the newest one is kept."""
+        while True:
+            try:
+                self._queue.put_nowait(item)
+                return
+            except thread_queue.Full:
+                try:
+                    old = self._queue.get_nowait()
+                except thread_queue.Empty:
+                    continue
+                if old is not None:
+                    self.dropped += 1
 
     # --- worker side ---------------------------------------------------------
 
@@ -88,6 +108,14 @@ class SoundLane:
                 logger.warning("Sound window failed; skipped")
                 continue
             self.classified += 1
+            lag = self._now() - (wall + len(window) / self._rate)
+            self.last_lag_seconds = lag
+            self.worst_lag_seconds = max(self.worst_lag_seconds, lag)
+            if self.classified % LOG_EVERY_WINDOWS == 0:
+                logger.info(
+                    "sound lane: classified=%d dropped=%d last_lag=%.1fs worst_lag=%.1fs",
+                    self.classified, self.dropped, lag, self.worst_lag_seconds,
+                )
             for event in events:
                 self._post(event)
         for event in self._debouncer.flush(self._now()):
@@ -98,9 +126,5 @@ class SoundLane:
         if self._closed:
             return
         self._closed = True
-        try:
-            self._queue.put(None, timeout=CLOSE_TIMEOUT_SECONDS)
-        except thread_queue.Full:
-            logger.warning("Sound lane did not drain in time; closing without its last events")
-            return
+        self._put(None)
         self._thread.join(CLOSE_TIMEOUT_SECONDS)
