@@ -139,7 +139,16 @@ async def push_audio(session_id: str, request: Request):
             raise HTTPException(422, "x-capture-ms must be a number (epoch milliseconds)") from None
         if not math.isfinite(capture_ms):
             raise HTTPException(422, "x-capture-ms must be a finite number")
-    accepted = len(data) if (data and session.push_audio(data, capture_ms)) else 0
+    sent_ms = None
+    raw_sent = request.headers.get("x-sent-ms")
+    if raw_sent is not None and capture_ms is not None:
+        try:
+            sent_ms = float(raw_sent)
+        except ValueError:
+            sent_ms = None
+        if sent_ms is not None and not math.isfinite(sent_ms):
+            sent_ms = None
+    accepted = len(data) if (data and session.push_audio(data, capture_ms, sent_ms)) else 0
     if request.headers.get("x-eof") == "1":
         session.finish_audio()
     return {"accepted_bytes": accepted}

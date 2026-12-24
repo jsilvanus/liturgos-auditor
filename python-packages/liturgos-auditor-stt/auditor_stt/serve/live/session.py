@@ -149,6 +149,8 @@ class LiveSession:
         self._timeline_origin = self.created
         self.ended_at = None
         self.transcripts = 0
+        # Optional: (capture end ms, sent ms) per push POST, to tell when the sound of an utterance was sent.
+        self._sent_log: deque = deque(maxlen=200)
         self._dropped = {"short": 0, "no_speech": 0, "blocklist": 0, "busy": 0, "lag": 0}
         self.attempt = 0
         self.events = deque(maxlen=EVENT_HISTORY)
@@ -289,10 +291,20 @@ class LiveSession:
 
     # --- the stream ------------------------------------------------------
 
-    def push_audio(self, data: bytes, capture_ms: float | None = None) -> bool:
+    def push_audio(self, data: bytes, capture_ms: float | None = None, sent_ms: float | None = None) -> bool:
         if self._push_stream is None or self.finished or self._stop.is_set():
             return False
+        if capture_ms is not None and sent_ms is not None and data:
+            # PCM 16 kHz S16LE: 32 bytes per millisecond.
+            self._sent_log.append((capture_ms + len(data) / 32, sent_ms))
         return self._push_stream.write(data, capture_ms)
+
+    def _sent_at(self, capture_end_ms: float) -> float | None:
+        """When the first POST covering this capture time was sent by the client, or None."""
+        for end_ms, sent_ms in list(self._sent_log):
+            if end_ms >= capture_end_ms:
+                return sent_ms
+        return None
 
     def finish_audio(self) -> None:
         if self._push_stream is not None:
@@ -486,7 +498,8 @@ class LiveSession:
     def _hand_over(self, clock, segment):
         wall_start = clock.time_of(segment.start_sample)
         wall_end = clock.time_of(segment.end_sample)
-        self._post(self._queue.put_nowait, (self.manager.now(), segment.samples, wall_start, wall_end))
+        sent_ms = self._sent_at(wall_end * 1000.0)
+        self._post(self._queue.put_nowait, (self.manager.now(), segment.samples, wall_start, wall_end, sent_ms))
 
     # --- the model -------------------------------------------------------
 
@@ -498,7 +511,7 @@ class LiveSession:
             if item is None:
                 await self._out.put(None)
                 return
-            queued, samples, wall_start, wall_end = item
+            queued, samples, wall_start, wall_end, sent_ms = item
             if manager.now() - queued > manager.config.max_lag_seconds:
                 self._dropped["lag"] += 1
                 self._publish("status", {"state": "dropped", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
@@ -561,6 +574,8 @@ class LiveSession:
                             "queue_ms": round((started - queued) * 1000),
                             "transcribe_ms": round((done - started) * 1000),
                         },
+                        # Optional. The client's own clock (epoch ms) when the POST holding this utterance's last sound was sent.
+                        "sent_to_auditor_ms": sent_ms,
                     },
                 )
             )
