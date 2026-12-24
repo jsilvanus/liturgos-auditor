@@ -508,6 +508,7 @@ class LiveSession:
                 self._publish("status", {"state": "dropped", "reason": "short", "wall_start": iso(wall_start), "wall_end": iso(wall_end)})
                 continue
             host = manager.host_getter()
+            started = manager.now()
             try:
                 result = await manager.queue.run(
                     host.transcribe_array,
@@ -528,6 +529,7 @@ class LiveSession:
                 logger.warning("Live segment failed: %s", type(exc).__name__)
                 self._publish("error", {"message": f"transcription failed ({type(exc).__name__})"})
                 continue
+            done = manager.now()
             text = (result.get("text") or "").strip()
             if not text:
                 continue
@@ -554,6 +556,11 @@ class LiveSession:
                         "wall_start": iso(wall_start),
                         "wall_end": iso(wall_end),
                         "delay_seconds": self.delay_seconds,
+                        # Optional. Durations measured on this machine only (no clock offset needed).
+                        "timing": {
+                            "queue_ms": round((started - queued) * 1000),
+                            "transcribe_ms": round((done - started) * 1000),
+                        },
                     },
                 )
             )

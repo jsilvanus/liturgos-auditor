@@ -647,6 +647,8 @@ def test_delay_holds_transcripts_until_wall_end_plus_delay():
     sent = [e[2] for e in session.events if e[1] == "transcript"]
     assert [t["sequence"] for t in sent] == [1, 2]
     assert all(t["delay_seconds"] == 20 for t in sent)
+    # Optional timing: durations on the auditor's own clock, never negative.
+    assert all(t["timing"]["queue_ms"] >= 0 and t["timing"]["transcribe_ms"] >= 0 for t in sent)
     # Times stay those of the source, not of the delayed publish.
     assert sent[0]["wall_start"] >= iso(1759656000.0 + 0.5)
     assert info["transcripts"] == 2
