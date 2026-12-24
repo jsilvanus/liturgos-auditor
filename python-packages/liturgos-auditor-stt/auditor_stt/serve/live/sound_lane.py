@@ -6,9 +6,8 @@ of the stream, beside the speech segmenter, and it never waits for or changes th
 
 The reader thread cuts the PCM into classifier windows and queues them. A worker thread runs
 the classifier and the debouncer. When the worker falls behind, the oldest waiting window is
-dropped and counted (the newest one is kept): a sound label is only useful while it is fresh,
-and a long queue made labels arrive about a minute late. A slow model cannot stall the reader
-or delay a speech caption.
+dropped and counted (the newest one is kept), so a label waits for at most about two classifier
+runs. A slow model cannot stall the reader or delay a speech caption.
 """
 
 import logging
@@ -21,9 +20,12 @@ from ...sound import SoundDebouncer, tags_from_scores
 
 logger = logging.getLogger(__name__)
 
-# Two windows waiting at most: a label waits for at most two classifications, not eight.
-# (8 windows made a label wait ~8 classifier runs; with a 1 s classifier that is ~8 s, with a
-# slower one it is a minute, as seen on 2026-12-24.)
+# Two windows waiting at most: a label waits for at most about two classifier runs, not eight.
+# The queue does not explain a minute-long delay on its own: that needs a classifier of ~8 s per
+# window. The stamp error seen on 2026-12-24 came from the lane's clock (see RESYNC below).
+# A chunk whose clock differs from the lane's expected time by more than this re-anchors the lane.
+# Without it, a gap in the audio left every later sound stamped too early by the size of the gap.
+RESYNC_TOLERANCE_SECONDS = 0.05
 QUEUE_WINDOWS = 2
 CLOSE_TIMEOUT_SECONDS = 5.0
 LOG_EVERY_WINDOWS = 100
@@ -45,8 +47,9 @@ class SoundLane:
         self._closed = False
         self.classified = 0
         self.dropped = 0
+        self.resyncs = 0
         # Diagnostics: seconds from the end of the window to the end of its classification (last and worst).
-        self.last_lag_seconds = None
+        self.last_lag_seconds = None  # seconds from the window's end to its classification, on the session clock
         self.worst_lag_seconds = 0.0
         self._thread = threading.Thread(target=self._work, name=name, daemon=True)
         self._thread.start()
@@ -59,14 +62,19 @@ class SoundLane:
         self._pending_wall = None
 
     def feed(self, samples, wall_start):
-        """Add contiguous float32 mono samples whose first sample is at `wall_start` (seconds).
+        """Add float32 mono samples whose first sample is at `wall_start` (seconds, the session's clock).
 
-        `wall_start` is only used when no partial window is waiting; later chunks continue
-        the same timeline.
+        The lane follows that clock. When the chunk's time differs from where the lane expects it
+        (audio missing from the stream, or the clock was pinned to the sender's capture stamps),
+        the lane re-anchors and drops its partial window. Otherwise the chunk continues the timeline.
         """
         if self._closed or len(samples) == 0:
             return
         if self._pending.size == 0:
+            self._pending_wall = wall_start
+        elif abs(wall_start - (self._pending_wall + self._pending.size / self._rate)) > RESYNC_TOLERANCE_SECONDS:
+            self.resyncs += 1
+            self._pending = np.zeros(0, dtype=np.float32)
             self._pending_wall = wall_start
         self._pending = np.concatenate([self._pending, np.asarray(samples, dtype=np.float32)])
         while self._pending.size >= self._window:
