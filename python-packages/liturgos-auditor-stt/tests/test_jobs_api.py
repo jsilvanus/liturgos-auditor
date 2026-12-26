@@ -83,11 +83,11 @@ def _clean_environment(monkeypatch):
 
 
 @contextmanager
-def _service(tmp_path, *, host=None, api_key=None, media=True, normalize=_copy_normalize, upload_cap=None):
+def _service(tmp_path, *, host=None, api_key=None, media=True, normalize=_copy_normalize, upload_cap=None, batch_vad=True):
     host = host or _Host()
     queue = InferenceQueue()
     store = JobStore(tmp_path / "data" / "jobs")
-    config = RunnerConfig(retry_backoff=(0.0, 0.0), model_poll_seconds=0.01)
+    config = RunnerConfig(batch_vad=batch_vad, retry_backoff=(0.0, 0.0), model_poll_seconds=0.01)
     runner = JobRunner(store, lambda: host, queue, config, normalize=normalize, find_gap=_no_gap)
     media_root = tmp_path / "media"
     media_root.mkdir(exist_ok=True)
@@ -995,3 +995,38 @@ def test_source_url_failures_leave_no_job(tmp_path):
         assert _submit_url(svc, f"{base}/big").status_code == 413
         assert _submit_url(svc, "http://127.0.0.1:1/unreachable.wav").status_code == 422
         assert not list((tmp_path / "data" / "jobs").glob("*"))
+
+
+@pytest.mark.parametrize(
+    "batch_vad, field_value, expected_param, expected_call_vad",
+    [
+        (True, None, None, True),
+        (False, None, None, False),
+        (True, "", None, True),
+        (True, "false", False, False),
+        (False, "true", True, True),
+    ],
+)
+def test_job_vad_override_persists_and_defaults_to_batch_vad(
+    tmp_path, batch_vad, field_value, expected_param, expected_call_vad
+):
+    with _service(tmp_path, batch_vad=batch_vad) as svc:
+        _media(svc, tmp_path, seconds=10)
+        fields = {} if field_value is None else {"vad": field_value}
+        response = _submit_path(svc, **fields)
+        assert response.status_code == 202, response.text
+        job_id = response.json()["id"]
+        assert _wait_done(svc, job_id)["status"] == "completed"
+
+        manifest = svc.store.load(job_id)
+        assert manifest["params"]["vad"] is expected_param
+        assert len(svc.host.calls) == 2
+        assert all(call["vad"] is expected_call_vad for call in svc.host.calls)
+
+
+def test_job_vad_invalid_value_returns_422(tmp_path):
+    with _service(tmp_path) as svc:
+        _media(svc, tmp_path, seconds=10)
+        response = _submit_path(svc, vad="maybe")
+        assert response.status_code == 422
+        assert svc.store.list() == []

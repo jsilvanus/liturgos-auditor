@@ -240,6 +240,7 @@ async def submit_job(
     chunk_seconds: float = Form(60.0, ge=MIN_CHUNK_SECONDS, le=MAX_CHUNK_SECONDS),
     duration_seconds: Optional[float] = Form(None, gt=0, allow_inf_nan=False),
     word_timestamps: bool = Form(True),
+    vad: Optional[bool] = Form(None),
     prompt: Optional[str] = Form(None),
     client_ref: Optional[str] = Form(None, max_length=200),
 ):
@@ -259,6 +260,7 @@ async def submit_job(
         "language": language or state.default_language,
         "chunk_seconds": chunk_seconds,
         "word_timestamps": word_timestamps,
+        "vad": vad,
         "prompt": prompt or None,
         "client_ref": client_ref or None,
     }

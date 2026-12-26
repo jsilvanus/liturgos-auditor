@@ -471,7 +471,7 @@ class JobRunner:
                     language=params["language"],
                     word_timestamps=params["word_timestamps"],
                     prompt=params.get("prompt"),
-                    vad=self.config.batch_vad,
+                    vad=self.config.batch_vad if params.get("vad") is None else params["vad"],
                     previous_text=previous_text,
                     carry_chars=self.config.carry_chars,
                 )
