@@ -58,6 +58,7 @@ The service downloads the file into the job's directory before it answers, so th
 | `language` | string | service default language (`AUDITOR_STT_DEFAULT_LANGUAGE`, `fi`) | Passed to faster-whisper as given; the value is not validated at submission |
 | `chunk_seconds` | float | `60.0` | Chunk size in seconds; allowed range `[5.0, 300.0]`, otherwise 422 |
 | `word_timestamps` | bool | `true` | Include word-level timing. With `false`, segments have an empty `words` list and captions use one cue per segment |
+| `vad` | bool | server setting `AUDITOR_STT_BATCH_VAD` (default `true`) | Silero VAD filter inside each chunk for this job only. Omitted or empty: the server setting applies. Any other value (for example `maybe`): 422 |
 | `prompt` | string | none | Initial prompt (for example liturgical vocabulary). The tail of the previous chunk's text is appended to it for each chunk (see [Chunking](#chunking)) |
 | `client_ref` | string | none | Opaque identifier, at most 200 characters (422 if longer), for filtering in list requests, e.g. a project id |
 | `duration_seconds` | float | none | Length of the audio, if the caller knows it (greater than 0, otherwise 422). Used to estimate queue times before the file has been decoded. Without it the service probes the source with ffprobe at submit (see [Queue position and estimate](#queue-position-and-estimate)) |
@@ -129,7 +130,7 @@ Poll with `GET /v1/jobs/{id}`:
 | `total_seconds` | Duration of the normalised audio; `0` until the audio has been normalised |
 | `eta_seconds` | Wall-clock time of the current run divided by the audio seconds finished in it, times the audio seconds left. `null` for failed and cancelled jobs and until a chunk has finished in the current run; `0` when all chunks are done |
 | `chunks_done`, `chunks_total` | Chunk-level progress. `chunks_total` is `0` until the chunk plan exists |
-| `params` | The `language`, `chunk_seconds` and `word_timestamps` the job runs with (`prompt` is not echoed) |
+| `params` | The `language`, `chunk_seconds`, `word_timestamps` and, when set, `vad` the job runs with (`prompt` is not echoed) |
 | `cancel_requested` | `true` once a `DELETE` has asked a running job to stop and it has not stopped yet |
 | `duration_seconds` | Audio length when known: the caller's value, the probe's, or (once decoded) the measured one. `null` while unknown |
 | `queue` | While the job is `queued`: where it stands (below). `null` once it runs |

@@ -98,7 +98,7 @@ Options that are not sent are not passed to faster-whisper, so its own defaults 
 
 ## Batch jobs
 
-The jobs API (`/v1/jobs`) returns word-level timing and the segment fields above; with `word_timestamps=false` the `words` lists are empty. Its submission form fields are `file` or `source_path`, `language`, `chunk_seconds`, `word_timestamps`, `prompt` and `client_ref`; there are no `vad` or `temperature` fields (the VAD filter inside each chunk is controlled by the server setting `AUDITOR_STT_BATCH_VAD`). Full reference: [Batch jobs API](batch-jobs.md).
+The jobs API (`/v1/jobs`) returns word-level timing and the segment fields above; with `word_timestamps=false` the `words` lists are empty. Its submission form fields are `file` or `source_path`, `language`, `chunk_seconds`, `word_timestamps`, `vad`, `prompt` and `client_ref`; there is no `temperature` field. `vad` is optional and overrides the server setting `AUDITOR_STT_BATCH_VAD` (the Silero VAD filter inside each chunk) for that job only. Full reference: [Batch jobs API](batch-jobs.md).
 
 | Field | Type | Default |
 |-------|------|---------|
