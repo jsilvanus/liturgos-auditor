@@ -44,6 +44,7 @@ from .clock import WallClock, iso
 from ...sound import bracket
 from .filters import DEFAULT_DROP_PHRASES, blocklisted, no_speech, too_short
 from .push import PushDelivery, parse_delivery
+from .resample import PushResampler
 from .segmenter import SAMPLE_RATE, Segmenter, vad_speech_ranges
 from .source import LIVE_SCHEMES, FleetPcmStream, LocalPcmStream, PushPcmStream
 from .sound_lane import SoundLane
@@ -159,6 +160,7 @@ class LiveSession:
         self._stop = threading.Event()
         self._stream = None
         self._push_stream = PushPcmStream() if input_mode == "push" else None
+        self._resampler = None  # made by push_audio_format for senders that are not 16 kHz mono
         self._queue = None
         self._out = None
         self._loop = None
@@ -298,6 +300,18 @@ class LiveSession:
             # PCM 16 kHz S16LE: 32 bytes per millisecond.
             self._sent_log.append((capture_ms + len(data) / 32, sent_ms))
         return self._push_stream.write(data, capture_ms)
+
+    def push_audio_format(self, data: bytes, in_rate: int, channels: int, capture_ms: float | None = None, sent_ms: float | None = None) -> bool:
+        """Push PCM in another format: convert it to 16 kHz mono, then push as usual."""
+        if self._push_stream is None or self.finished or self._stop.is_set():
+            return False
+        resampler = self._resampler
+        if resampler is None or resampler.in_rate != in_rate or resampler.channels != channels:
+            resampler = self._resampler = PushResampler(in_rate, channels)
+        pcm, pcm_capture_ms = resampler.process(data, capture_ms)
+        if not pcm:
+            return True  # accepted: the filter is still filling
+        return self.push_audio(pcm, pcm_capture_ms, sent_ms)
 
     def _sent_at(self, capture_end_ms: float) -> float | None:
         """When the first POST covering this capture time was sent by the client, or None."""
