@@ -10,12 +10,14 @@ from pydantic import ValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from .resample import MAX_RATE as MAX_PUSH_RATE, MAX_CHANNELS as MAX_PUSH_CHANNELS, MIN_RATE as MIN_PUSH_RATE, TARGET_RATE as PUSH_DEFAULT_RATE
 from .session import LiveError
 from .radio_delay import AdaptiveDelay
 
 router = APIRouter(prefix="/v1/live", tags=["live"])
 
 HEARTBEAT_SECONDS = 15.0
+PUSH_DEFAULT_CHANNELS = 1
 MAX_PREROLL_BYTES = 10 * 1024 * 1024  # 5 minutes at 16 kHz mono PCM16
 
 
@@ -121,15 +123,40 @@ async def start(request: Request):
     return {**session.info(), "events_url": f"/v1/live/{session.id}/events"}
 
 
+def _push_format(request: Request) -> tuple[int, int]:
+    """(sample rate, channels) of a push body: 16000 and 1 unless the headers say otherwise."""
+    raw_rate = request.headers.get("x-sample-rate")
+    raw_channels = request.headers.get("x-channels")
+    if raw_rate is None and raw_channels is None:
+        return PUSH_DEFAULT_RATE, PUSH_DEFAULT_CHANNELS
+    try:
+        rate = int(raw_rate) if raw_rate is not None else PUSH_DEFAULT_RATE
+        channels = int(raw_channels) if raw_channels is not None else PUSH_DEFAULT_CHANNELS
+    except ValueError:
+        raise HTTPException(422, "x-sample-rate and x-channels must be whole numbers") from None
+    if not MIN_PUSH_RATE <= rate <= MAX_PUSH_RATE:
+        raise HTTPException(422, f"x-sample-rate must be between {MIN_PUSH_RATE} and {MAX_PUSH_RATE} Hz")
+    if not 1 <= channels <= MAX_PUSH_CHANNELS:
+        raise HTTPException(422, f"x-channels must be between 1 and {MAX_PUSH_CHANNELS}")
+    return rate, channels
+
+
 @router.post("/{session_id}/audio")
 async def push_audio(session_id: str, request: Request):
-    """Accept raw 16 kHz mono S16LE PCM bytes for a push-mode live session."""
+    """Accept raw S16LE PCM for a push-mode live session.
+
+    16 kHz mono is the default. Other formats name their sample rate and channel count
+    in the x-sample-rate and x-channels headers; the Auditor converts them to 16 kHz mono.
+    """
     session = _session(request, session_id)
     if session.input_mode != "push":
         raise HTTPException(422, "Session is not in push input_mode")
+    in_rate, channels = _push_format(request)
     data = await request.body()
     if len(data) % 2:
         raise HTTPException(422, "PCM byte length must be even (S16LE)")
+    if len(data) % (2 * channels):
+        raise HTTPException(422, "PCM byte length must be a whole number of frames")
     capture_ms = None
     raw_capture = request.headers.get("x-capture-ms")
     if raw_capture is not None:
@@ -148,7 +175,11 @@ async def push_audio(session_id: str, request: Request):
             sent_ms = None
         if sent_ms is not None and not math.isfinite(sent_ms):
             sent_ms = None
-    accepted = len(data) if (data and session.push_audio(data, capture_ms, sent_ms)) else 0
+    if (in_rate, channels) == (PUSH_DEFAULT_RATE, PUSH_DEFAULT_CHANNELS):
+        pushed = session.push_audio(data, capture_ms, sent_ms) if data else False
+    else:
+        pushed = session.push_audio_format(data, in_rate, channels, capture_ms, sent_ms) if data else False
+    accepted = len(data) if pushed else 0
     if request.headers.get("x-eof") == "1":
         session.finish_audio()
     return {"accepted_bytes": accepted}

@@ -934,3 +934,41 @@ def test_push_input_mode_accepts_raw_pcm_without_ffmpeg():
     assert info["status"] == "ended"
     assert info["transcripts"] >= 1
     assert len(host.calls) >= 1
+
+def test_push_input_mode_converts_48k_stereo_sent_with_format_headers():
+    host = Host()
+    mono16 = np.concatenate([quiet(0.3), tone(1.2), quiet(1.0)])
+    stereo48 = np.repeat(mono16, 3)[:, None].repeat(2, axis=1).reshape(-1)
+    audio = pcm(stereo48)
+    client, manager, _ = make_client(host, [])
+    with client:
+        res = client.post("/v1/live", json={"input_mode": "push", "language": "fi"})
+        sid = res.json()["id"]
+        headers = {"content-type": "application/octet-stream", "x-sample-rate": "48000", "x-channels": "2", "x-eof": "1"}
+        push_res = client.post(f"/v1/live/{sid}/audio", content=audio, headers=headers)
+        assert push_res.status_code == 200
+        assert push_res.json()["accepted_bytes"] == len(audio)
+        info = wait_ended(client, sid)
+    assert info["status"] == "ended"
+    assert info["transcripts"] >= 1
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"x-sample-rate": "fast"},
+        {"x-sample-rate": "8000"},
+        {"x-sample-rate": "48000", "x-channels": "3"},
+        {"x-channels": "0"},
+    ],
+)
+def test_push_input_mode_refuses_bad_format_headers(headers):
+    client, manager, _ = make_client(Host(), [])
+    with client:
+        sid = client.post("/v1/live", json={"input_mode": "push", "language": "fi"}).json()["id"]
+        res = client.post(
+            f"/v1/live/{sid}/audio",
+            content=b"\x00" * 64,
+            headers={"content-type": "application/octet-stream", **headers},
+        )
+    assert res.status_code == 422
